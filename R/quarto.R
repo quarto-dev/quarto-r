@@ -1,7 +1,8 @@
 #' Path to the quarto binary
 #'
 #' Determine the path to the quarto binary. Uses `QUARTO_PATH` environment
-#' variable if defined, otherwise uses `Sys.which()`.
+#' variable if defined, otherwise uses `QUARTO_BIN_PATH` (set by Quarto CLI
+#' when executing a document), and otherwise uses `Sys.which()`.
 #'
 #' @param normalize If `TRUE` (default), normalize the path using [base::normalizePath()].
 #'
@@ -12,11 +13,16 @@
 #' @export
 quarto_path <- function(normalize = TRUE) {
   path_env <- get_quarto_path_env()
-  quarto_path <- if (is.na(path_env)) {
-    path <- unname(Sys.which("quarto"))
-    if (nzchar(path)) path else return(NULL)
-  } else {
+  quarto_path <- if (!is.na(path_env) && nzchar(path_env)) {
     path_env
+  } else {
+    bin_env <- get_quarto_bin_path_env()
+    if (!is.na(bin_env) && nzchar(bin_env)) {
+      bin_env
+    } else {
+      path <- unname(Sys.which("quarto"))
+      if (nzchar(path)) path else return(NULL)
+    }
   }
   if (!normalize) {
     return(quarto_path)
@@ -26,6 +32,15 @@ quarto_path <- function(normalize = TRUE) {
 
 get_quarto_path_env <- function() {
   Sys.getenv("QUARTO_PATH", unset = NA_character_)
+}
+
+get_quarto_bin_path_env <- function() {
+  bin_path <- Sys.getenv("QUARTO_BIN_PATH", unset = NA_character_)
+  if (is.na(bin_path) || !nzchar(bin_path)) {
+    return(NA_character_)
+  }
+  path <- unname(Sys.which(fs::path(bin_path, "quarto")))
+  if (nzchar(path)) path else NA_character_
 }
 
 quarto_not_found_msg <- c(
@@ -45,14 +60,52 @@ find_quarto <- function() {
 #' Check quarto version
 #'
 #' Determine the specific version of quarto binary found by [quarto_path()].
+#' When running inside a Quarto document where `QUARTO_EXECUTE_INFO` is set
+#' and `QUARTO_PATH` is not, the version is read from the execution info
+#' metadata when available.
 #' If it returns `99.9.9` then it means you are using a dev version.
 #'
 #' @return a [`numeric_version`][base::numeric_version] with the quarto version found
 #' @seealso [quarto_available()] to check if the version meets some requirements.
 #' @export
 quarto_version <- function() {
+  path_env <- get_quarto_path_env()
+  if (is.na(path_env) || !nzchar(path_env)) {
+    exec_version <- get_quarto_execute_info_version()
+    if (!is.null(exec_version)) {
+      return(exec_version)
+    }
+  }
   quarto_bin <- find_quarto()
   as.numeric_version(system2(quarto_bin, "--version", stdout = TRUE))
+}
+
+get_quarto_execute_info_version <- function() {
+  exec_info_path <- Sys.getenv("QUARTO_EXECUTE_INFO", unset = NA_character_)
+  if (
+    is.na(exec_info_path) ||
+      !nzchar(exec_info_path) ||
+      !file.exists(exec_info_path)
+  ) {
+    return(NULL)
+  }
+  tryCatch(
+    {
+      info <- jsonlite::read_json(exec_info_path)
+      ver <- info[["format"]][["metadata"]][["quarto-version"]]
+      if (
+        !is.character(ver) ||
+          length(ver) != 1L ||
+          is.na(ver) ||
+          !nzchar(ver)
+      ) {
+        return(NULL)
+      }
+      parsed <- as.numeric_version(ver)
+      if (is.na(parsed)) NULL else parsed
+    },
+    error = function(e) NULL
+  )
 }
 
 

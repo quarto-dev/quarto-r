@@ -182,3 +182,164 @@ test_that("quarto sees same libpaths as main process", {
   out <- .render_and_read(qmd, output_format = "gfm", libpaths = NULL)
   expect_no_match(out, basename(tmp_lib), fixed = TRUE)
 })
+
+make_fake_quarto <- function(dir, version = "1.7.0") {
+  if (.Platform$OS.type == "windows") {
+    bin <- file.path(dir, "quarto.cmd")
+    xfun::write_utf8(c("@echo off", paste("echo", version)), bin)
+  } else {
+    bin <- file.path(dir, "quarto")
+    xfun::write_utf8(c("#!/bin/sh", paste("echo", version)), bin)
+    Sys.chmod(bin, "0755")
+  }
+  xfun::normalize_path(bin)
+}
+
+test_that("quarto_path() and find_quarto() use QUARTO_BIN_PATH", {
+  empty_dir <- withr::local_tempdir("empty_path_")
+  bin_dir <- withr::local_tempdir("quarto_bin_")
+  bin_file <- make_fake_quarto(bin_dir, "1.8.10")
+  other_dir <- withr::local_tempdir("other_bin_")
+  other_file <- make_fake_quarto(other_dir, "1.5.0")
+
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = NA,
+      QUARTO_BIN_PATH = bin_dir,
+      QUARTO_EXECUTE_INFO = NA,
+      PATH = empty_dir
+    ),
+    {
+      expect_identical(quarto_path(), bin_file)
+      expect_identical(find_quarto(), bin_file)
+      expect_identical(
+        xfun::normalize_path(quarto_path(normalize = FALSE)),
+        bin_file
+      )
+      expect_identical(quarto_version(), as.numeric_version("1.8.10"))
+    }
+  )
+
+  # QUARTO_BIN_PATH takes precedence over PATH
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = NA,
+      QUARTO_BIN_PATH = bin_dir,
+      QUARTO_EXECUTE_INFO = NA,
+      PATH = other_dir
+    ),
+    {
+      expect_identical(quarto_path(), bin_file)
+    }
+  )
+
+  # QUARTO_PATH takes precedence over QUARTO_BIN_PATH
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = other_file,
+      QUARTO_BIN_PATH = bin_dir,
+      PATH = empty_dir
+    ),
+    {
+      expect_identical(quarto_path(), other_file)
+    }
+  )
+
+  # Nonexistent QUARTO_BIN_PATH falls back to PATH
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = NA,
+      QUARTO_BIN_PATH = empty_dir,
+      PATH = other_dir
+    ),
+    {
+      expect_identical(quarto_path(), other_file)
+    }
+  )
+})
+
+test_that("quarto_version() uses QUARTO_EXECUTE_INFO", {
+  empty_dir <- withr::local_tempdir("empty_path_")
+  exec_info <- withr::local_tempfile(fileext = ".json")
+  jsonlite::write_json(
+    list(format = list(metadata = list("quarto-version" = "1.8.24"))),
+    exec_info,
+    auto_unbox = TRUE
+  )
+
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = NA,
+      QUARTO_BIN_PATH = NA,
+      QUARTO_EXECUTE_INFO = exec_info,
+      PATH = empty_dir
+    ),
+    {
+      expect_s3_class(quarto_version(), "numeric_version")
+      expect_identical(quarto_version(), as.numeric_version("1.8.24"))
+      expect_true(quarto_available(min = "1.8"))
+      expect_false(quarto_available(min = "1.9"))
+    }
+  )
+
+  # QUARTO_PATH takes precedence over QUARTO_EXECUTE_INFO
+  bin_dir <- withr::local_tempdir("quarto_bin_")
+  override_bin <- make_fake_quarto(bin_dir, "1.6.0")
+  withr::with_envvar(
+    list(
+      QUARTO_PATH = override_bin,
+      QUARTO_BIN_PATH = NA,
+      QUARTO_EXECUTE_INFO = exec_info,
+      PATH = empty_dir
+    ),
+    {
+      expect_identical(quarto_version(), as.numeric_version("1.6.0"))
+    }
+  )
+
+  # Invalid or incomplete QUARTO_EXECUTE_INFO falls back to find_quarto()
+  bad_json <- withr::local_tempfile(fileext = ".json")
+  xfun::write_utf8("{invalid json", bad_json)
+  no_ver_json <- withr::local_tempfile(fileext = ".json")
+  jsonlite::write_json(list(format = list()), no_ver_json, auto_unbox = TRUE)
+
+  for (bad_path in c(tempfile(), bad_json, no_ver_json)) {
+    withr::with_envvar(
+      list(
+        QUARTO_PATH = NA,
+        QUARTO_BIN_PATH = NA,
+        QUARTO_EXECUTE_INFO = bad_path,
+        PATH = empty_dir
+      ),
+      {
+        expect_error(
+          quarto_version(),
+          "Quarto command-line tools path not found"
+        )
+      }
+    )
+  }
+})
+
+test_that("quarto_path() and quarto_version() work inside a Quarto document", {
+  skip_if_no_quarto()
+  skip_on_cran()
+  install_dev_package()
+  expected_path <- quarto_path()
+  expected_version <- as.character(quarto_version())
+  qmd <- local_qmd_file(c(
+    "```{r}",
+    "#| echo: false",
+    "cat('PATH:', quarto::quarto_path(), '\\n', sep = '')",
+    "cat('VERSION:', as.character(quarto::quarto_version()), '\\n', sep = '')",
+    "```"
+  ))
+  out <- .render_and_read(qmd, output_format = "gfm")
+  expect_match(out, paste0("PATH:", expected_path), all = FALSE, fixed = TRUE)
+  expect_match(
+    out,
+    paste0("VERSION:", expected_version),
+    all = FALSE,
+    fixed = TRUE
+  )
+})
