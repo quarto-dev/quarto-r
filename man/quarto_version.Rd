@@ -11,6 +11,9 @@ a \code{\link[base:numeric_version]{numeric_version}} with the quarto version fo
 }
 \description{
 Determine the specific version of quarto binary found by \code{\link[=quarto_path]{quarto_path()}}.
+When running inside a Quarto document where \code{QUARTO_EXECUTE_INFO} is set
+and \code{QUARTO_PATH} is not, the version is read from the execution info
+metadata when available.
 If it returns \verb{99.9.9} then it means you are using a dev version.
 }
 \seealso{
